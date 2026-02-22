@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import mockDataDictionaryRaw from '../../cypress/fixtures/examples/mock.json?raw';
 import mockTsvRaw from '../../cypress/fixtures/examples/mock.tsv?raw';
 import * as storeUtils from '../utils/data-utils';
-import { DataType } from '../utils/internal_types';
+import { DataType, ValidationIssueCode } from '../utils/internal_types';
 import {
   mockAvailableConfigOptions,
   mockConfigFile,
@@ -23,6 +23,7 @@ import {
   useColumns,
   useUploadedDataTableFileName,
   useUploadedDataDictionary,
+  useUploadValidation,
 } from './data';
 
 const mockedFetchAvailableConfigs = vi.spyOn(storeUtils, 'fetchAvailableConfigs');
@@ -337,6 +338,102 @@ value4\tvalue5\t
     expect(result.current.columns).toEqual({});
     expect(result.current.fileName).toBeNull();
   });
+
+  it('should block upload when data table file extension is not .tsv', async () => {
+    const mockFile = new File(['col1\tcol2\nA\tB'], 'invalid.txt', { type: 'text/plain' });
+
+    mockedReadFile.mockResolvedValueOnce('col1\tcol2\nA\tB');
+    mockedParseTsvContent.mockReturnValueOnce({
+      headers: ['col1', 'col2'],
+      data: [['A', 'B']],
+      emptyRowCount: 0,
+    });
+
+    const { result } = renderHook(() => ({
+      actions: useDataActions(),
+      columns: useColumns(),
+      fileName: useUploadedDataTableFileName(),
+      uploadValidation: useUploadValidation(),
+    }));
+
+    await act(async () => {
+      await result.current.actions.userUploadsDataTableFile(mockFile);
+    });
+
+    expect(result.current.columns).toEqual({});
+    expect(result.current.fileName).toBeNull();
+    expect(result.current.uploadValidation.dataTableErrors).toHaveLength(1);
+    expect(result.current.uploadValidation.dataTableErrors[0].code).toBe(
+      ValidationIssueCode.nonTsvFile
+    );
+  });
+
+  it('should block upload when data table has duplicate headers', async () => {
+    const mockFile = new File(['age\tage\n20\t30'], 'duplicate.tsv', {
+      type: 'text/tab-separated-values',
+    });
+
+    mockedReadFile.mockResolvedValueOnce('age\tage\n20\t30');
+    mockedParseTsvContent.mockReturnValueOnce({
+      headers: ['age', 'age'],
+      data: [['20', '30']],
+      emptyRowCount: 0,
+    });
+
+    const { result } = renderHook(() => ({
+      actions: useDataActions(),
+      columns: useColumns(),
+      fileName: useUploadedDataTableFileName(),
+      uploadValidation: useUploadValidation(),
+    }));
+
+    await act(async () => {
+      await result.current.actions.userUploadsDataTableFile(mockFile);
+    });
+
+    expect(result.current.columns).toEqual({});
+    expect(result.current.fileName).toBeNull();
+    expect(result.current.uploadValidation.dataTableErrors).toHaveLength(1);
+    expect(result.current.uploadValidation.dataTableErrors[0].code).toBe(
+      ValidationIssueCode.duplicateColumnNames
+    );
+    expect(result.current.uploadValidation.dataTableErrors[0].details).toEqual(['age']);
+  });
+
+  it('should allow upload but warn for empty rows and completely empty columns', async () => {
+    const mockFile = new File(['participant_id\tempty_col\nsub-001\t\n\nsub-002\t'], 'warn.tsv', {
+      type: 'text/tab-separated-values',
+    });
+
+    mockedReadFile.mockResolvedValueOnce('participant_id\tempty_col\nsub-001\t\n\nsub-002\t');
+    mockedParseTsvContent.mockReturnValueOnce({
+      headers: ['participant_id', 'empty_col'],
+      data: [
+        ['sub-001', ''],
+        ['sub-002', ''],
+      ],
+      emptyRowCount: 1,
+    });
+
+    const { result } = renderHook(() => ({
+      actions: useDataActions(),
+      columns: useColumns(),
+      fileName: useUploadedDataTableFileName(),
+      uploadValidation: useUploadValidation(),
+    }));
+
+    await act(async () => {
+      await result.current.actions.userUploadsDataTableFile(mockFile);
+    });
+
+    expect(result.current.fileName).toBe('warn.tsv');
+    expect(result.current.columns['0'].name).toBe('participant_id');
+    expect(result.current.uploadValidation.dataTableErrors).toEqual([]);
+    expect(result.current.uploadValidation.dataTableWarnings).toHaveLength(2);
+    expect(result.current.uploadValidation.dataTableWarnings.map((issue) => issue.code)).toEqual(
+      expect.arrayContaining([ValidationIssueCode.emptyRows, ValidationIssueCode.emptyColumns])
+    );
+  });
 });
 
 describe('userUploadsDataDictionaryFile', () => {
@@ -522,6 +619,99 @@ describe('userUploadsDataDictionaryFile', () => {
 
     expect(result.current.uploadedDataDictionary.fileName).toBe('');
     expect(result.current.uploadedDataDictionary.dataDictionary).toEqual({});
+  });
+
+  it('should warn when dictionary levels are not present in uploaded TSV values', async () => {
+    const tsvContent = 'participant_id\tdiagnosis\nsub-001\tpd\nsub-002\thc';
+    const mockTsvFile = new File([tsvContent], 'diagnosis.tsv', {
+      type: 'text/tab-separated-values',
+    });
+    const dictWithStaleLevels = {
+      diagnosis: {
+        Description: 'Diagnosis',
+        Levels: {
+          pd: { Description: 'PD' },
+          hc: { Description: 'HC' },
+          old: { Description: 'Legacy' },
+        },
+      },
+    };
+    const mockDictFile = new File([JSON.stringify(dictWithStaleLevels)], 'mock.json', {
+      type: 'application/json',
+    });
+
+    mockedReadFile.mockResolvedValueOnce(tsvContent);
+    mockedParseTsvContent.mockReturnValueOnce({
+      headers: ['participant_id', 'diagnosis'],
+      data: [
+        ['sub-001', 'pd'],
+        ['sub-002', 'hc'],
+      ],
+    });
+
+    const { result } = renderHook(() => ({
+      actions: useDataActions(),
+      uploadValidation: useUploadValidation(),
+    }));
+
+    await act(async () => {
+      await result.current.actions.userUploadsDataTableFile(mockTsvFile);
+    });
+
+    mockedReadFile.mockResolvedValueOnce(JSON.stringify(dictWithStaleLevels));
+    await act(async () => {
+      await result.current.actions.userUploadsDataDictionaryFile(mockDictFile);
+    });
+
+    expect(result.current.uploadValidation.dataDictionaryWarnings).toHaveLength(1);
+    expect(result.current.uploadValidation.dataDictionaryWarnings[0].code).toBe(
+      ValidationIssueCode.droppedDictionaryLevels
+    );
+    expect(result.current.uploadValidation.dataDictionaryWarnings[0].details).toEqual(['old']);
+  });
+
+  it('should not warn when dictionary levels match uploaded TSV values', async () => {
+    const tsvContent = 'participant_id\tdiagnosis\nsub-001\tpd\nsub-002\thc';
+    const mockTsvFile = new File([tsvContent], 'diagnosis.tsv', {
+      type: 'text/tab-separated-values',
+    });
+    const matchingDict = {
+      diagnosis: {
+        Description: 'Diagnosis',
+        Levels: {
+          pd: { Description: 'PD' },
+          hc: { Description: 'HC' },
+        },
+      },
+    };
+    const mockDictFile = new File([JSON.stringify(matchingDict)], 'mock.json', {
+      type: 'application/json',
+    });
+
+    mockedReadFile.mockResolvedValueOnce(tsvContent);
+    mockedParseTsvContent.mockReturnValueOnce({
+      headers: ['participant_id', 'diagnosis'],
+      data: [
+        ['sub-001', 'pd'],
+        ['sub-002', 'hc'],
+      ],
+    });
+
+    const { result } = renderHook(() => ({
+      actions: useDataActions(),
+      uploadValidation: useUploadValidation(),
+    }));
+
+    await act(async () => {
+      await result.current.actions.userUploadsDataTableFile(mockTsvFile);
+    });
+
+    mockedReadFile.mockResolvedValueOnce(JSON.stringify(matchingDict));
+    await act(async () => {
+      await result.current.actions.userUploadsDataDictionaryFile(mockDictFile);
+    });
+
+    expect(result.current.uploadValidation.dataDictionaryWarnings).toEqual([]);
   });
 });
 

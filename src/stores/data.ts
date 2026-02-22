@@ -11,6 +11,10 @@ import {
   parseTsvContent,
   applyDataDictionaryToColumns,
   applyDataTypeToColumn,
+  isTsvFileName,
+  findDuplicateHeaders,
+  findCompletelyEmptyColumns,
+  findDroppedDictionaryLevels,
 } from '../utils/data-utils';
 import {
   Columns,
@@ -18,7 +22,16 @@ import {
   DataType,
   VariableType,
   DataStore,
+  UploadValidationState,
+  ValidationIssue,
+  ValidationIssueCode,
 } from '../utils/internal_types';
+
+const initialUploadValidationState: UploadValidationState = {
+  dataTableErrors: [],
+  dataTableWarnings: [],
+  dataDictionaryWarnings: [],
+};
 
 const initialState = {
   columns: {},
@@ -33,6 +46,7 @@ const initialState = {
     fileName: '',
     dataDictionary: {},
   },
+  uploadValidation: initialUploadValidationState,
 };
 
 const useDataStore = create<DataStore>()((set, get) => ({
@@ -93,7 +107,54 @@ const useDataStore = create<DataStore>()((set, get) => ({
     userUploadsDataTableFile: async (dataTableFile: File) => {
       try {
         const content = await readFile(dataTableFile);
-        const { headers, data } = parseTsvContent(content);
+        const { headers, data, emptyRowCount = 0 } = parseTsvContent(content);
+        const dataTableErrors: ValidationIssue[] = [];
+        const dataTableWarnings: ValidationIssue[] = [];
+
+        if (!isTsvFileName(dataTableFile.name)) {
+          dataTableErrors.push({
+            code: ValidationIssueCode.nonTsvFile,
+            message: `The uploaded file "${dataTableFile.name}" must be a .tsv file.`,
+          });
+        }
+
+        const duplicateHeaders = findDuplicateHeaders(headers);
+        if (duplicateHeaders.length > 0) {
+          dataTableErrors.push({
+            code: ValidationIssueCode.duplicateColumnNames,
+            message: 'The uploaded data table has duplicate column names.',
+            details: duplicateHeaders,
+          });
+        }
+
+        if (emptyRowCount > 0) {
+          dataTableWarnings.push({
+            code: ValidationIssueCode.emptyRows,
+            message: `The uploaded data table contains ${emptyRowCount} completely empty row(s).`,
+          });
+        }
+
+        const emptyColumns = findCompletelyEmptyColumns(headers, data);
+        if (emptyColumns.length > 0) {
+          dataTableWarnings.push({
+            code: ValidationIssueCode.emptyColumns,
+            message: 'The uploaded data table contains completely empty column(s).',
+            details: emptyColumns,
+          });
+        }
+
+        if (dataTableErrors.length > 0) {
+          set({
+            columns: {},
+            uploadedDataTableFileName: null,
+            uploadValidation: {
+              dataTableErrors,
+              dataTableWarnings,
+              dataDictionaryWarnings: [],
+            },
+          });
+          return;
+        }
 
         const columns: Columns = {};
 
@@ -111,12 +172,18 @@ const useDataStore = create<DataStore>()((set, get) => ({
         set({
           columns,
           uploadedDataTableFileName: dataTableFile.name,
+          uploadValidation: {
+            dataTableErrors: [],
+            dataTableWarnings,
+            dataDictionaryWarnings: [],
+          },
         });
       } catch (error) {
         // TODO: show a notif error
         set({
           columns: {},
           uploadedDataTableFileName: null,
+          uploadValidation: initialUploadValidationState,
         });
       }
     },
@@ -125,7 +192,13 @@ const useDataStore = create<DataStore>()((set, get) => ({
         const content = await readFile(dataDictionaryFile);
         const dataDictionary: DataDictionary = JSON.parse(content);
 
-        const { columns, standardizedVariables, standardizedTerms, standardizedFormats } = get();
+        const {
+          columns,
+          standardizedVariables,
+          standardizedTerms,
+          standardizedFormats,
+          uploadValidation,
+        } = get();
 
         const updatedColumns = applyDataDictionaryToColumns(
           columns,
@@ -134,6 +207,7 @@ const useDataStore = create<DataStore>()((set, get) => ({
           standardizedTerms,
           standardizedFormats
         );
+        const dataDictionaryWarnings = findDroppedDictionaryLevels(columns, dataDictionary);
 
         set({
           columns: updatedColumns,
@@ -141,13 +215,22 @@ const useDataStore = create<DataStore>()((set, get) => ({
             fileName: dataDictionaryFile.name,
             dataDictionary,
           },
+          uploadValidation: {
+            ...uploadValidation,
+            dataDictionaryWarnings,
+          },
         });
       } catch (error) {
         // TODO: show a notif error
+        const { uploadValidation } = get();
         set({
           uploadedDataDictionary: {
             fileName: '',
             dataDictionary: {},
+          },
+          uploadValidation: {
+            ...uploadValidation,
+            dataDictionaryWarnings: [],
           },
         });
       }
@@ -356,6 +439,7 @@ export const useUploadedDataTableFileName = () =>
   useDataStore((state) => state.uploadedDataTableFileName);
 export const useUploadedDataDictionary = () =>
   useDataStore((state) => state.uploadedDataDictionary);
+export const useUploadValidation = () => useDataStore((state) => state.uploadValidation);
 export const useIsConfigLoading = () => useDataStore((state) => state.isConfigLoading);
 export const useConfig = () => useDataStore((state) => state.config);
 export const useConfigOptions = () => useDataStore((state) => state.configOptions);
