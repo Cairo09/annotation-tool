@@ -12,6 +12,10 @@ import {
   convertStandardizedFormats,
   readFile,
   parseTsvContent,
+  isTsvFileName,
+  findDuplicateHeaders,
+  findCompletelyEmptyColumns,
+  findDroppedDictionaryLevels,
   buildCategoricalLevels,
   applyDataDictionaryToColumns,
   applyDataTypeToColumn,
@@ -23,6 +27,7 @@ import {
   StandardizedTerms,
   DataType,
   VariableType,
+  ValidationIssueCode,
 } from './internal_types';
 import {
   mockGitHubResponse,
@@ -322,12 +327,71 @@ describe('readFile + parseTsvContent integration', () => {
     });
 
     const content = await readFile(file);
-    const { headers, data } = parseTsvContent(content);
+    const { headers, data, emptyRowCount } = parseTsvContent(content);
 
     expect(headers).toEqual(['participant_id', 'age', 'sex', 'group_dx', 'iq']);
     expect(data).toHaveLength(12);
+    expect(emptyRowCount).toBeGreaterThan(0);
     expect(data[0]).toEqual(['sub-718211', '28.4', 'M', 'ADHD', '80']);
     expect(data[11]).toEqual(['sub-718225', '65', 'N/A', 'PD', '83']);
+  });
+});
+
+describe('data table validation helpers', () => {
+  it('should recognize .tsv file names case-insensitively', () => {
+    expect(isTsvFileName('participants.tsv')).toBe(true);
+    expect(isTsvFileName('participants.TSV')).toBe(true);
+    expect(isTsvFileName('participants.txt')).toBe(false);
+  });
+
+  it('should detect duplicate headers', () => {
+    const duplicates = findDuplicateHeaders(['participant_id', 'age', 'age', 'sex']);
+    expect(duplicates).toEqual(['age']);
+  });
+
+  it('should detect completely empty columns', () => {
+    const headers = ['participant_id', 'all_missing', 'sex'];
+    const data = [
+      ['sub-001', '', 'M'],
+      ['sub-002', '   ', 'F'],
+      ['sub-003', '', 'N/A'],
+    ];
+
+    const emptyColumns = findCompletelyEmptyColumns(headers, data);
+    expect(emptyColumns).toEqual(['all_missing']);
+  });
+
+  it('should detect dropped dictionary levels not present in TSV values', () => {
+    const columns = {
+      '0': {
+        id: '0',
+        name: 'diagnosis',
+        allValues: ['pd', 'hc'],
+      },
+    } as Columns;
+
+    const dataDictionary = {
+      diagnosis: {
+        Description: 'Diagnosis',
+        Levels: {
+          pd: { Description: 'Parkinson disease' },
+          hc: { Description: 'Healthy control' },
+          old: { Description: 'Obsolete value' },
+        },
+        Annotations: {
+          Levels: {
+            pd: { TermURL: 'snomed:1', Label: 'PD' },
+            old: { TermURL: 'snomed:2', Label: 'Old' },
+          },
+        },
+      },
+    } as DataDictionary;
+
+    const warnings = findDroppedDictionaryLevels(columns, dataDictionary);
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0].code).toBe(ValidationIssueCode.droppedDictionaryLevels);
+    expect(warnings[0].details).toEqual(['old']);
   });
 });
 

@@ -25,6 +25,26 @@ export enum DataType {
   continuous = 'Continuous',
 }
 
+export enum ValidationIssueCode {
+  nonTsvFile = 'NON_TSV_FILE',
+  duplicateColumnNames = 'DUPLICATE_COLUMN_NAMES',
+  emptyRows = 'EMPTY_ROWS',
+  emptyColumns = 'EMPTY_COLUMNS',
+  droppedDictionaryLevels = 'DROPPED_DICTIONARY_LEVELS',
+}
+
+export interface ValidationIssue {
+  code: ValidationIssueCode;
+  message: string;
+  details?: string[];
+}
+
+export interface UploadValidationState {
+  dataTableErrors: ValidationIssue[];
+  dataTableWarnings: ValidationIssue[];
+  dataDictionaryWarnings: ValidationIssue[];
+}
+
 export interface DataTable {
   [key: string]: string[];
 }
@@ -136,6 +156,7 @@ export type DataStoreState = {
   config: string;
   configOptions: string[];
   uploadedDataDictionary: UploadedDataDictionaryFile;
+  uploadValidation: UploadValidationState;
 };
 
 export type DataStoreActions = {

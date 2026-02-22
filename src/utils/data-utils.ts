@@ -14,6 +14,8 @@ import {
   Columns,
   VariableType,
   DataType,
+  ValidationIssue,
+  ValidationIssueCode,
 } from './internal_types';
 
 export async function fetchAvailableConfigs(): Promise<string[]> {
@@ -189,22 +191,96 @@ export async function readFile(file: File): Promise<string> {
   });
 }
 
-export function parseTsvContent(content: string): { headers: string[]; data: string[][] } {
-  if (!content) return { headers: [], data: [] };
+function normalizeTsvRow(row: string[] | undefined): string[] {
+  return (row ?? []).map((cell) => (cell ?? '').toString());
+}
 
-  // TODO: consider validating the table against our schema first,
-  // simply skipping empty rows here may cause downstream problems,
-  // see: https://github.com/neurobagel/annotation-tool/issues/142
+function isRowCompletelyEmpty(row: string[]): boolean {
+  return row.length === 0 || row.every((cell) => cell.trim() === '');
+}
+
+export function isTsvFileName(fileName: string): boolean {
+  return /\.tsv$/i.test(fileName.trim());
+}
+
+export function findDuplicateHeaders(headers: string[]): string[] {
+  const headerCounts = headers.reduce<Record<string, number>>(
+    (acc, header) => ({
+      ...acc,
+      [header]: (acc[header] ?? 0) + 1,
+    }),
+    {}
+  );
+
+  return Object.keys(headerCounts).filter((header) => headerCounts[header] > 1);
+}
+
+export function findCompletelyEmptyColumns(headers: string[], data: string[][]): string[] {
+  return headers.filter((_, index) => data.every((row) => (row[index] ?? '').trim() === ''));
+}
+
+export function findDroppedDictionaryLevels(
+  columns: Columns,
+  dataDictionary: DataDictionary
+): ValidationIssue[] {
+  const columnsByName = Object.values(columns).reduce<Record<string, Columns[string]>>(
+    (acc, column) => ({
+      ...acc,
+      [column.name]: column,
+    }),
+    {}
+  );
+
+  return Object.entries(dataDictionary).reduce<ValidationIssue[]>((acc, [columnName, columnData]) => {
+    const matchingColumn = columnsByName[columnName];
+    if (!matchingColumn) {
+      return acc;
+    }
+
+    const tableLevels = new Set(matchingColumn.allValues ?? []);
+    const dictionaryLevels = new Set([
+      ...Object.keys(columnData.Levels ?? {}),
+      ...Object.keys(columnData.Annotations?.Levels ?? {}),
+    ]);
+
+    const removedLevels = Array.from(dictionaryLevels).filter((level) => !tableLevels.has(level));
+    if (removedLevels.length === 0) {
+      return acc;
+    }
+
+    return [
+      ...acc,
+      {
+        code: ValidationIssueCode.droppedDictionaryLevels,
+        message:
+          `Column "${columnName}" has levels in the uploaded data dictionary that are not present ` +
+          'in the uploaded data table and will be removed.',
+        details: removedLevels,
+      },
+    ];
+  }, []);
+}
+
+export function parseTsvContent(content: string): {
+  headers: string[];
+  data: string[][];
+  emptyRowCount?: number;
+} {
+  if (!content) return { headers: [], data: [], emptyRowCount: 0 };
+
   const result = Papa.parse<string[]>(content, {
     delimiter: '\t',
-    skipEmptyLines: true,
+    skipEmptyLines: false,
   });
 
   const rows = (result.data || []) as string[][];
-  const headers = rows[0];
-  const data = rows.slice(1);
+  const normalizedRows = rows.map((row) => normalizeTsvRow(row));
+  const headers = normalizeTsvRow(normalizedRows[0]);
+  const dataRows = normalizedRows.slice(1);
+  const emptyRowCount = dataRows.filter((row) => isRowCompletelyEmpty(row)).length;
+  const data = dataRows.filter((row) => !isRowCompletelyEmpty(row));
 
-  return { headers, data };
+  return { headers, data, emptyRowCount };
 }
 
 /**
